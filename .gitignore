@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+
+# Logs
+*.log
+
+# Spark
+/tmp/spark-warehouse/
+spark-warehouse/
+
+# Data files (large CSVs)
+*.csv
+!qubit/occ-dashboard/data/*.csv
+!qubit/occ-dashboard/public/data/*.csv
+
+# Build artifacts
+qubit/occ-dashboard/build/
+qubit/occ-dashboard/deployment/
+

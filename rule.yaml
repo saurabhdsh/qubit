@@ -1,0 +1,282 @@
+version: 1.0
+name: qubit_ruleset
+description: >
+  Rules for Insight, Signal, Lead and Action agents derived from
+  Insights–Signals–Leads–Outcome–Value proforma.
+
+field_schema:
+  med_spend_change_pct: number    # % YOY change in med spend
+  denial_rate_change_pct: number  # % YOY change in denial rate
+  business_category: string       # e.g., Payment Integrity, Provider & Network
+  cpt_pattern: string             # e.g., 99214/99215, 90834/90837, etc.
+  remark_pattern: string          # remark code category
+  anomaly_med_spend_flag: boolean
+  anomaly_denial_flag: boolean
+
+insight_agents:
+  - id: med_spend_insight
+    name: Med Spend Insight
+    triggers:
+      - id: med_spend_increase
+        condition: "med_spend_change_pct > 15"
+        severity: high
+        output_template: >
+          This provider’s claims show a statistically significant increase in
+          medical spending of {{ med_spend_change_pct }}% year-over-year.
+          CPT pattern: {{ cpt_pattern }}.
+          Possible drivers include severity shift, utilization inflation,
+          or higher coding intensity.
+      - id: med_spend_decrease
+        condition: "med_spend_change_pct < -15"
+        severity: medium
+        output_template: >
+          This provider’s claims show a statistically significant decrease in
+          medical spending of {{ med_spend_change_pct | abs }}% year-over-year.
+          Review for benefit changes, leakage to other providers, or access issues.
+
+  - id: denial_rate_insight
+    name: Denial Rate Insight
+    triggers:
+      - id: denial_increase
+        condition: "denial_rate_change_pct > 25"
+        severity: high
+        output_template: >
+          Denial rate has increased by {{ denial_rate_change_pct }}% YOY.
+          Remark pattern: {{ remark_pattern }}.
+          This may indicate documentation gaps, lack of prior auth, or benefit issues.
+      - id: denial_decrease
+        condition: "denial_rate_change_pct < -25"
+        severity: medium
+        output_template: >
+          Denial rate has decreased by {{ denial_rate_change_pct | abs }}% YOY.
+          Review whether edits or policies have been relaxed inadvertently,
+          or whether improvements are truly sustainable.
+
+  - id: bh_clinical_insight
+    name: Behavioral Health & Clinical Pattern Insight
+    triggers:
+      - id: bh_growth_high
+        condition: >
+          cpt_pattern in ['90834/90837', '98000-98016']
+          and med_spend_change_pct > 10
+        severity: medium
+        output_template: >
+          Behavioral health / tele-nursing utilization for this provider is growing
+          above historical norms. CPT pattern: {{ cpt_pattern }}.
+          Investigate whether growth is driven by higher acuity, access expansion,
+          or potential over-utilization.
+
+  - id: generic_outlier_insight
+    name: Generic Outlier Insight
+    triggers:
+      - id: outlier_flag_from_ml
+        condition: "anomaly_med_spend_flag == true or anomaly_denial_flag == true"
+        severity: high
+        output_template: >
+          Provider is flagged as an outlier by anomaly models.
+          Med spend anomaly: {{ anomaly_med_spend_flag }},
+          denial anomaly: {{ anomaly_denial_flag }}.
+          Further double-click required to identify drivers.
+
+signal_agents:
+  - id: cpt_shift_signal
+    name: CPT Shift Signal
+    triggers:
+      - id: high_intensity_cpt_shift
+        condition: >
+          cpt_pattern in ['99214/99215', '90834/90837', '00600-00670']
+          and med_spend_change_pct > 10
+        priority: high
+        output_template: >
+          CPT intensity shift detected towards higher paying codes {{ cpt_pattern }}.
+          Estimated financial impact on med spend is {{ signal_impact_med_spend_dollars }}
+          dollars. Possible upcoding scenario; validate severity and documentation.
+
+  - id: remark_pattern_signal
+    name: Remark Pattern Signal
+    triggers:
+      - id: non_covered_or_prior_auth
+        condition: >
+          remark_pattern in ['Non-covered service', 'Lack of prior auth',
+                             'Experimental/investigational', 'Bundled service']
+          and denial_rate_change_pct > 10
+        priority: medium
+        output_template: >
+          Denial pattern driven by {{ remark_pattern }} has shifted significantly.
+          Denial rate changed by {{ denial_rate_change_pct }}%.
+          Review benefit design, prior authorization workflows and provider education.
+
+  - id: anomaly_priority_signal
+    name: Anomaly Priority Fusion
+    triggers:
+      - id: high_priority_both_anomalies
+        condition: "anomaly_med_spend_flag == true and anomaly_denial_flag == true"
+        priority: high
+        output_template: >
+          Combined med spend and denial anomalies detected. Overall risk scored as HIGH.
+          Recommend immediate Program Integrity review.
+      - id: medium_priority_single_anomaly
+        condition: >
+          (anomaly_med_spend_flag == true and anomaly_denial_flag == false)
+          or (anomaly_med_spend_flag == false and anomaly_denial_flag == true)
+        priority: medium
+        output_template: >
+          Single anomaly detected in either med spend or denial behavior.
+          Overall risk scored as MEDIUM. Schedule targeted review.
+      - id: low_priority_no_anomaly
+        condition: "anomaly_med_spend_flag == false and anomaly_denial_flag == false"
+        priority: low
+        output_template: >
+          No significant anomalies detected. Provider within normal variation bounds.
+
+  - id: time_series_signal
+    name: Time-series Forecast Signal
+    triggers:
+      - id: forecast_above_budget
+        condition: "forecasted_med_spend_change_pct > target_budget_change_pct"
+        priority: high
+        output_template: >
+          Time-series models predict med spending growth of
+          {{ forecasted_med_spend_change_pct }}%, exceeding budget target of
+          {{ target_budget_change_pct }}%. Recommend actuary review and budget reset.
+
+lead_agents:
+  - id: program_integrity_leads
+    persona: Program Integrity Team
+    triggers:
+      - id: pi_upcoding_lead
+        condition: >
+          signal_agent == 'cpt_shift_signal'
+          and anomaly_med_spend_flag == true
+        recommendation: >
+          Assess whether higher coding intensity corroborates with member severity and
+          acuity. Initiate targeted audit on CPT pattern {{ cpt_pattern }} for this TIN.
+        reason: >
+          Significant med spend increase combined with shift towards higher-paying CPT
+          codes suggests potential upcoding or inappropriate utilization.
+      - id: pi_denial_pattern_lead
+        condition: >
+          signal_agent == 'remark_pattern_signal'
+          and denial_rate_change_pct > 25
+        recommendation: >
+          Review documentation quality and policy alignment for predominant remark
+          pattern {{ remark_pattern }}. Initiate PI case if patterns persist.
+        reason: >
+          Denial rate trends indicate systematic issues that may hide incorrect billing
+          or misinterpretation of coverage rules.
+      - id: pi_ambulance_anomaly_lead
+        condition: >
+          anomaly_med_spend_flag == true
+          and cpt_pattern == 'A0421-A0600'
+        recommendation: >
+          Investigate ambulance-related billing where services were billed but no
+          corresponding inpatient or ED encounter is present.
+        reason: >
+          Ambulance “going nowhere” anomalies can signal wasteful or fraudulent usage.
+
+  - id: provider_network_leads
+    persona: Provider Team
+    triggers:
+      - id: provider_cost_outlier_lead
+        condition: >
+          anomaly_med_spend_flag == true
+          and business_category in ['Payment Integrity', 'Provider & Network']
+        recommendation: >
+          Engage provider to discuss cost-of-care outlier status, peer comparisons,
+          and potential contract or edit adjustments.
+        reason: >
+          Provider’s cost and utilization patterns deviate from peer group benchmarks.
+      - id: provider_bh_growth_lead
+        condition: >
+          signal_agent == 'time_series_signal'
+          and cpt_pattern in ['90834/90837', '98000-98016']
+        recommendation: >
+          Discuss behavioral health utilization growth with provider; confirm whether
+          increase is driven by acuity, access expansion, or over-utilization.
+        reason: >
+          Strong BH growth trend with budget overshoot risk.
+
+  - id: actuary_leads
+    persona: Actuary Team
+    triggers:
+      - id: actuary_reserve_review_lead
+        condition: >
+          signal_agent == 'time_series_signal'
+          or med_spend_change_pct > 15
+        recommendation: >
+          Review adequacy of claim loss reserves and update projection models for
+          this TIN and associated cohort. Consider adjusting FY budget.
+        reason: >
+          Med spending patterns exceed historical trend and/or budget assumptions.
+
+action_agents:
+  - id: program_integrity_actions
+    persona: Program Integrity Team
+    triggers:
+      - id: create_audit_case
+        condition: "lead_agent == 'program_integrity_leads' and lead_id in ['pi_upcoding_lead','pi_ambulance_anomaly_lead','pi_denial_pattern_lead']"
+        actions:
+          - type: create_case
+            target_system: "ServiceNow/PI_Case"
+            payload_template: >
+              Create PI audit case for provider TIN {{ provider_tin }} focusing on
+              CPT pattern {{ cpt_pattern }}. Include anomaly summary:
+              {{ anomaly_summary }} and signal summary: {{ signal_summary }}.
+          - type: request_medical_records
+            payload_template: >
+              Request supporting medical documentation for claims associated with
+              CPT pattern {{ cpt_pattern }} over the last 12–24 months.
+          - type: estimate_recovery
+            payload_template: >
+              Estimate potential recovery as a percentage (5–30%) of
+              {{ signal_impact_med_spend_dollars }} based on historical PI yields.
+
+  - id: provider_team_actions
+    persona: Provider Team
+    triggers:
+      - id: adjust_edits_or_contract
+        condition: "lead_agent == 'provider_network_leads'"
+        actions:
+          - type: open_provider_discussion
+            payload_template: >
+              Schedule provider meeting to discuss outlier position vs peers,
+              cost-of-care metrics, and potential contract or edit changes.
+          - type: reintroduce_edits
+            payload_template: >
+              Review and, if appropriate, reintroduce missing claim edits related to
+              CPT pattern {{ cpt_pattern }} and remark pattern {{ remark_pattern }}.
+          - type: education_outreach
+            payload_template: >
+              Trigger provider education outreach on documentation standards,
+              prior auth rules and digital submission best practices.
+
+  - id: actuary_team_actions
+    persona: Actuary Team
+    triggers:
+      - id: adjust_reserves_and_budget
+        condition: "lead_agent == 'actuary_leads'"
+        actions:
+          - type: recompute_reserves
+            payload_template: >
+              Recompute reserves for this provider and related cohort using updated
+              trend parameters reflecting {{ med_spend_change_pct }}% change.
+          - type: update_budget_projection
+            payload_template: >
+              Update FY and multi-year budget projections incorporating new
+              time-series forecasts and anomaly-adjusted assumptions.
+          - type: produce_impact_report
+            payload_template: >
+              Generate impact report summarizing expected delta in med spend,
+              required reserve adjustments, and risk exposure for leadership.
+
+flows:
+  - id: default_flow
+    description: >
+      Standard flow mapping Insights -> Signals -> Leads -> Actions.
+    sequence:
+      - insights: ["med_spend_insight", "denial_rate_insight",
+                   "bh_clinical_insight", "generic_outlier_insight"]
+      - signals: ["cpt_shift_signal", "remark_pattern_signal",
+                  "anomaly_priority_signal", "time_series_signal"]
+      - leads: ["program_integrity_leads", "provider_network_leads", "actuary_leads"]
+      - actions: ["program_integrity_actions", "provider_team_actions", "actuary_team_actions"]
